@@ -20,13 +20,13 @@ typedef enum
 }
 VP931Status_t;
 
-// must be called every vsync (this is when pending commands are executed)
+// must be called once every vsync (this is when pending commands are executed, and when one-time events such as a search finishing are processed)
 void vp931i_on_vsync(const uint8_t *p8CmdBuf, uint8_t u8CmdBytesRecvd, VP931Status_t status);
 
 void vp931i_reset();
 
 // returns the 6 status bytes to send at the beginning of a field.
-// Call this once per field: some events (such as a search finishing) are only reported by the first call that sees them.
+// It may be called any number of times per field but must be called after vp931_on_vsync.
 void vp931i_get_status_bytes(uint32_t u32VBILine18, VP931Status_t status, uint8_t *pDstBuffer);
 
 /////////////////////////////////////////
