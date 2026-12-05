@@ -85,12 +85,12 @@ void test_vp931_paused()
 
 	vp931i_get_status_bytes(u32VBILine18_1, VP931_PAUSED, arrTestStatus);
 
-	// now check the value that was read
+	// the real player reports 'ready' (0x04) while paused; byte 4 says it is a still (0x02)
 	TEST_CHECK_EQUAL(0xF8, arrTestStatus[0]);
 	TEST_CHECK_EQUAL(0x00, arrTestStatus[1]);
 	TEST_CHECK_EQUAL(0x01, arrTestStatus[2]);
-	TEST_CHECK_EQUAL(0x05, arrTestStatus[3]);
-	TEST_CHECK_EQUAL(0x00, arrTestStatus[4]);
+	TEST_CHECK_EQUAL(0x04, arrTestStatus[3]);
+	TEST_CHECK_EQUAL(0x02, arrTestStatus[4]);
 	TEST_CHECK_EQUAL(0x00, arrTestStatus[5]);
 }
 
@@ -340,4 +340,133 @@ void test_vp931_status_middle_byte()
 TEST_CASE(vp931_status_middle_byte)
 {
 	test_vp931_status_middle_byte();
+}
+
+// The real player doesn't read the VBI while powering up, so it reports no picture number (even if one is available).
+void test_vp931_spinning_up_status()
+{
+	uint32_t u32VBILine18 = 0xf81234;
+	uint8_t arrTestStatus[6];
+
+	vp931i_reset();
+
+	vp931i_get_status_bytes(u32VBILine18, VP931_SPINNING_UP, arrTestStatus);
+
+	TEST_CHECK_EQUAL(0x00, arrTestStatus[0]);
+	TEST_CHECK_EQUAL(0x00, arrTestStatus[1]);
+	TEST_CHECK_EQUAL(0x00, arrTestStatus[2]);
+	TEST_CHECK_EQUAL(0x02, arrTestStatus[3]);	// powering up
+	TEST_CHECK_EQUAL(0x00, arrTestStatus[4]);
+	TEST_CHECK_EQUAL(0x00, arrTestStatus[5]);
+}
+
+TEST_CASE(vp931_spinning_up_status)
+{
+	test_vp931_spinning_up_status();
+}
+
+// When a search that halts (D-type goto) arrives, the real player reports 0x05 one time, then goes back to 0x04.
+void test_vp931_search_complete_then_paused()
+{
+	uint32_t u32VBILine18 = 0xf81234;
+	uint8_t arrTestStatus[6];
+
+	vp931i_reset();
+
+	vp931i_get_status_bytes(u32VBILine18, VP931_SEARCHING, arrTestStatus);
+	TEST_CHECK_EQUAL(0x08, arrTestStatus[3]);
+
+	vp931i_get_status_bytes(u32VBILine18, VP931_PAUSED, arrTestStatus);
+	TEST_CHECK_EQUAL(0xF8, arrTestStatus[0]);
+	TEST_CHECK_EQUAL(0x12, arrTestStatus[1]);
+	TEST_CHECK_EQUAL(0x34, arrTestStatus[2]);
+	TEST_CHECK_EQUAL(0x05, arrTestStatus[3]);	// search complete (one time only)
+	TEST_CHECK_EQUAL(0x02, arrTestStatus[4]);	// still
+	TEST_CHECK_EQUAL(0x00, arrTestStatus[5]);
+
+	vp931i_get_status_bytes(u32VBILine18, VP931_PAUSED, arrTestStatus);
+	TEST_CHECK_EQUAL(0x04, arrTestStatus[3]);	// back to ready
+	TEST_CHECK_EQUAL(0x02, arrTestStatus[4]);
+}
+
+TEST_CASE(vp931_search_complete_then_paused)
+{
+	test_vp931_search_complete_then_paused();
+}
+
+// When a search that plays (F-type goto) arrives, the real player reports 0x05 one time, then goes back to 0x04.
+void test_vp931_search_complete_then_playing()
+{
+	uint32_t u32VBILine18 = 0xf81234;
+	uint8_t arrTestStatus[6];
+
+	vp931i_reset();
+
+	vp931i_get_status_bytes(u32VBILine18, VP931_SEARCHING, arrTestStatus);
+
+	vp931i_get_status_bytes(u32VBILine18, VP931_PLAYING, arrTestStatus);
+	TEST_CHECK_EQUAL(0x05, arrTestStatus[3]);	// search complete (one time only)
+	TEST_CHECK_EQUAL(0x00, arrTestStatus[4]);	// play forward
+
+	vp931i_get_status_bytes(u32VBILine18, VP931_PLAYING, arrTestStatus);
+	TEST_CHECK_EQUAL(0x04, arrTestStatus[3]);	// back to ready
+}
+
+TEST_CASE(vp931_search_complete_then_playing)
+{
+	test_vp931_search_complete_then_playing();
+}
+
+// A reset in the middle of a search means there is no search to complete.
+void test_vp931_reset_forgets_search()
+{
+	uint32_t u32VBILine18 = 0xf81234;
+	uint8_t arrTestStatus[6];
+
+	vp931i_reset();
+
+	vp931i_get_status_bytes(u32VBILine18, VP931_SEARCHING, arrTestStatus);
+
+	vp931i_reset();
+
+	vp931i_get_status_bytes(u32VBILine18, VP931_PAUSED, arrTestStatus);
+	TEST_CHECK_EQUAL(0x04, arrTestStatus[3]);
+}
+
+TEST_CASE(vp931_reset_forgets_search)
+{
+	test_vp931_reset_forgets_search();
+}
+
+// The real player has no error state.  The closest thing is a search timing out:
+//  it reports 'ready' and flags the timeout (0x08 in byte 5) one time.
+void test_vp931_error_status()
+{
+	uint32_t u32VBILine18 = 0xf81234;
+	uint8_t arrTestStatus[6];
+
+	vp931i_reset();
+
+	vp931i_get_status_bytes(u32VBILine18, VP931_SEARCHING, arrTestStatus);
+
+	vp931i_get_status_bytes(u32VBILine18, VP931_ERROR, arrTestStatus);
+	TEST_CHECK_EQUAL(0xF8, arrTestStatus[0]);
+	TEST_CHECK_EQUAL(0x12, arrTestStatus[1]);
+	TEST_CHECK_EQUAL(0x34, arrTestStatus[2]);
+	TEST_CHECK_EQUAL(0x04, arrTestStatus[3]);	// ready (a failed search is not reported as a completed search)
+	TEST_CHECK_EQUAL(0x00, arrTestStatus[4]);
+	TEST_CHECK_EQUAL(0x08, arrTestStatus[5]);	// search timed out
+
+	vp931i_get_status_bytes(u32VBILine18, VP931_ERROR, arrTestStatus);
+	TEST_CHECK_EQUAL(0x04, arrTestStatus[3]);
+	TEST_CHECK_EQUAL(0x00, arrTestStatus[5]);	// only reported once
+
+	// recovering from the error is not a completed search either
+	vp931i_get_status_bytes(u32VBILine18, VP931_PLAYING, arrTestStatus);
+	TEST_CHECK_EQUAL(0x04, arrTestStatus[3]);
+}
+
+TEST_CASE(vp931_error_status)
+{
+	test_vp931_error_status();
 }

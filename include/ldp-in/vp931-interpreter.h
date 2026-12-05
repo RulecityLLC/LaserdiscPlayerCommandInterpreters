@@ -25,7 +25,8 @@ void vp931i_on_vsync(const uint8_t *p8CmdBuf, uint8_t u8CmdBytesRecvd, VP931Stat
 
 void vp931i_reset();
 
-// returns the 6 status bytes to send at the beginning of a field
+// returns the 6 status bytes to send at the beginning of a field.
+// Call this once per field: some events (such as a search finishing) are only reported by the first call that sees them.
 void vp931i_get_status_bytes(uint32_t u32VBILine18, VP931Status_t status, uint8_t *pDstBuffer);
 
 /////////////////////////////////////////
