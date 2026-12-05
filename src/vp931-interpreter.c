@@ -13,6 +13,13 @@ void (*g_vp931i_error)(VP931ErrCode_t code, uint8_t u8Val) = 0;
 
 //////////////////////////////////////////////////////////////
 
+// private state
+
+// the status passed to the most recent vp931i_get_status_bytes call, so that one-time events (such as a search finishing) are only reported once
+VP931Status_t g_vp931i_last_status = VP931_SPINNING_UP;
+
+//////////////////////////////////////////////////////////////
+
 // private methods
 
 uint16_t BCDtoHEX12(const uint8_t *BCD_String)				// Convert player BCD format to 12-bit integer
@@ -148,43 +155,72 @@ void vp931i_on_vsync(const uint8_t *p8CmdBuf, uint8_t u8CmdBytesRecvd, VP931Stat
 
 void vp931i_reset()
 {
-	// nothing to do here for now
+	// the real player powers up after a reset
+	g_vp931i_last_status = VP931_SPINNING_UP;
 }
 
+// The meaning of these bytes comes from disassembling the production VP931 firmware
+//  (the 8049 ROM that MAME calls at-6-1_a.bin, which is VD0112.LDA in the Firefox source code).
+//
+// bytes 0-2: VBI code from line 18 (the real player falls back to line 17 if line 18 is bad).
+//	Only picture numbers, lead-in (88FFFF) and lead-out (80EEEE) are passed through; anything else is reported as 000000.
+// byte 3: player state.  0x02 = powering up, 0x04 = ready (playing, paused, etc), 0x08 = searching.
+//	Bit 0 is set the one time a search arrives at its target (the real player clears it once the status has been read).
+//	Firefox only looks at bits 0x02 and 0x08 (it won't lock to the player's video sync while either is set).
+// byte 4: play mode.  0x00 = play forward, 0x01 = play reverse, 0x02 = still (paused),
+//	0x60 = track jump forward pending, 0x70 = track jump backward pending.  Firefox ignores this byte.
+// byte 5: events since the status was last read (the real player clears it after each read).  Firefox ignores this byte.
+//	0x01 = lead-in/lead-out reached, 0x02 = no valid VBI code, 0x03 = no field sync, 0x07 = lost field sync,
+//	0x08 = search timed out, 0x10 = command rejected, 0x30 = incomplete command
 void vp931i_get_status_bytes(uint32_t u32VBILine18, VP931Status_t status, uint8_t *pDstBuffer)
 {
 	// no need to & 0xFF because we are assigning bytes
 	pDstBuffer[0] = (u32VBILine18 >> 16);
 	pDstBuffer[1] = (u32VBILine18 >> 8);
 	pDstBuffer[2] = (u32VBILine18);
+	pDstBuffer[3] = 0x04;	// ready
+	pDstBuffer[4] = 0x00;	// play forward
+	pDstBuffer[5] = 0x00;	// no events
 
 	switch (status)
 	{
 	case VP931_SPINNING_UP:
-		pDstBuffer[0] = 0x88;	// lead-in for lack of better thing to put here
-		pDstBuffer[1] = 0xFF;
-		pDstBuffer[2] = 0xFF;
-		pDstBuffer[3] = 2;	// "powering up", firefox will ignore VP931's vsync while this is here
-		break;
-	case VP931_PAUSED:
-		pDstBuffer[3] = 5;	// decent guess, needs more research
-		break;
-	case VP931_PLAYING:
-		pDstBuffer[3] = 4;
-		break;
-	case VP931_SEARCHING:
-		// don't report any frame numbers while searching (to avoid inadvertant behavior)
-		// This won't work properly on Firefox, but it never does a conventional search anyway, so we will leave it here for now.
+		// the real player doesn't read the VBI while powering up, so it doesn't report a picture number
 		pDstBuffer[0] = 0;
 		pDstBuffer[1] = 0;
 		pDstBuffer[2] = 0;
-		pDstBuffer[3] = 8;
-		// TODO : the other byte here (0x60 or 0x70) is always ignored by Firefox, so we defer implementing it for now
+		pDstBuffer[3] = 0x02;	// "powering up", firefox will ignore VP931's vsync while this is here
+		break;
+	case VP931_PAUSED:
+		pDstBuffer[4] = 0x02;	// still
+		break;
+	case VP931_PLAYING:
+		break;
+	case VP931_SEARCHING:
+		// don't report any frame numbers while searching (to avoid inadvertant behavior)
+		// The real player keeps reporting whatever VBI it reads during a search, but Firefox never does a conventional search anyway, so we will leave it here for now.
+		pDstBuffer[0] = 0;
+		pDstBuffer[1] = 0;
+		pDstBuffer[2] = 0;
+		pDstBuffer[3] = 0x08;
+		// TODO : on fields where the real player jumps tracks during a search, byte 4 is 0x60 (forward) or 0x70 (backward).
+		//	Firefox ignores this byte, so we defer implementing it for now
 		break;
 	default:	// error
-		pDstBuffer[3] = 0;	// just a guess, not sure what to put here for errors
+		// The real player has no error state.  The closest thing is a search that times out:
+		//	it reports 'ready', starts playing, and flags the timeout one time in byte 5.
+		if (g_vp931i_last_status != VP931_ERROR)
+		{
+			pDstBuffer[5] = 0x08;
+		}
 		break;
 	}
-	pDstBuffer[4] = 0;
-	pDstBuffer[5] = 0;
+
+	// the real player flags a search that just arrived at its target one time
+	if ((g_vp931i_last_status == VP931_SEARCHING) && ((status == VP931_PLAYING) || (status == VP931_PAUSED)))
+	{
+		pDstBuffer[3] |= 0x01;
+	}
+
+	g_vp931i_last_status = status;
 }
