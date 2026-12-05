@@ -15,8 +15,12 @@ void (*g_vp931i_error)(VP931ErrCode_t code, uint8_t u8Val) = 0;
 
 // private state
 
-// the status passed to the most recent vp931i_get_status_bytes call, so that one-time events (such as a search finishing) are only reported once
-VP931Status_t g_vp931i_last_status = VP931_SPINNING_UP;
+// the status passed to the most recent vp931i_on_vsync call, so that one-time events (such as a search finishing) can be acted upon
+VP931Status_t g_vp931i_last_vsync_status = VP931_SPINNING_UP;
+
+// One-time events noticed by the most recent vp931i_on_vsync call.
+VP931_BOOL g_vp931i_bSearchFinished = VP931_FALSE;
+VP931_BOOL g_vp931i_bSearchTimedOut = VP931_FALSE;
 
 //////////////////////////////////////////////////////////////
 
@@ -143,6 +147,24 @@ void vp931i_on_vsync(const uint8_t *p8CmdBuf, uint8_t u8CmdBytesRecvd, VP931Stat
 {
 	uint8_t idx = 0;
 
+	// these flags are only true for one vsync, so we clear them by default then set them if this is the one vsync they should be set
+	g_vp931i_bSearchFinished = VP931_FALSE;
+	g_vp931i_bSearchTimedOut = VP931_FALSE;
+
+	// the real player flags a search that has just arrived at its target
+	if ((g_vp931i_last_vsync_status == VP931_SEARCHING) && ((status == VP931_PLAYING) || (status == VP931_PAUSED)))
+	{
+		g_vp931i_bSearchFinished = VP931_TRUE;
+	}
+
+	// The real player has no error state.  The closest thing is a search that times out, which it flags.
+	if ((g_vp931i_last_vsync_status != VP931_ERROR) && (status == VP931_ERROR))
+	{
+		g_vp931i_bSearchTimedOut = VP931_TRUE;
+	}
+
+	g_vp931i_last_vsync_status = status;
+
 	// process all command sets of 3 (don't process partial command sets)
 	while ((idx+3) <= u8CmdBytesRecvd)
 	{
@@ -156,7 +178,9 @@ void vp931i_on_vsync(const uint8_t *p8CmdBuf, uint8_t u8CmdBytesRecvd, VP931Stat
 void vp931i_reset()
 {
 	// the real player powers up after a reset
-	g_vp931i_last_status = VP931_SPINNING_UP;
+	g_vp931i_last_vsync_status = VP931_SPINNING_UP;
+	g_vp931i_bSearchFinished = VP931_FALSE;
+	g_vp931i_bSearchTimedOut = VP931_FALSE;
 }
 
 // The meaning of these bytes comes from disassembling the production VP931 firmware
@@ -165,7 +189,7 @@ void vp931i_reset()
 // bytes 0-2: VBI code from line 18 (the real player falls back to line 17 if line 18 is bad).
 //	Only picture numbers, lead-in (88FFFF) and lead-out (80EEEE) are passed through; anything else is reported as 000000.
 // byte 3: player state.  0x02 = powering up, 0x04 = ready (playing, paused, etc), 0x08 = searching.
-//	Bit 0 is set the one time a search arrives at its target (the real player clears it once the status has been read).
+//	Bit 0 is set for one field when a search arrives at its target (the real player clears it once the status has been read).
 //	Firefox only looks at bits 0x02 and 0x08 (it won't lock to the player's video sync while either is set).
 // byte 4: play mode.  0x00 = play forward, 0x01 = play reverse, 0x02 = still (paused),
 //	0x60 = track jump forward pending, 0x70 = track jump backward pending.  Firefox ignores this byte.
@@ -193,8 +217,14 @@ void vp931i_get_status_bytes(uint32_t u32VBILine18, VP931Status_t status, uint8_
 		break;
 	case VP931_PAUSED:
 		pDstBuffer[4] = 0x02;	// still
-		break;
+		// fall through - intentional: generates smaller machine code
 	case VP931_PLAYING:
+		// the real player flags a search that has just arrived at its target
+		//	(only while playing or paused: if a new search has already started in this field, the new search is reported instead)
+		if (g_vp931i_bSearchFinished)
+		{
+			pDstBuffer[3] |= 1;	// adding search finished bit
+		}
 		break;
 	case VP931_SEARCHING:
 		// don't report any frame numbers while searching (to avoid inadvertant behavior)
@@ -209,18 +239,10 @@ void vp931i_get_status_bytes(uint32_t u32VBILine18, VP931Status_t status, uint8_
 	default:	// error
 		// The real player has no error state.  The closest thing is a search that times out:
 		//	it reports 'ready', starts playing, and flags the timeout one time in byte 5.
-		if (g_vp931i_last_status != VP931_ERROR)
+		if (g_vp931i_bSearchTimedOut)
 		{
 			pDstBuffer[5] = 0x08;
 		}
 		break;
 	}
-
-	// the real player flags a search that just arrived at its target one time
-	if ((g_vp931i_last_status == VP931_SEARCHING) && ((status == VP931_PLAYING) || (status == VP931_PAUSED)))
-	{
-		pDstBuffer[3] |= 0x01;
-	}
-
-	g_vp931i_last_status = status;
 }

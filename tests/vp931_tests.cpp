@@ -373,17 +373,27 @@ void test_vp931_search_complete_then_paused()
 
 	vp931i_reset();
 
+	vp931i_on_vsync(NULL, 0, VP931_SEARCHING);
 	vp931i_get_status_bytes(u32VBILine18, VP931_SEARCHING, arrTestStatus);
 	TEST_CHECK_EQUAL(0x08, arrTestStatus[3]);
 
+	// next field: the search has arrived
+	vp931i_on_vsync(NULL, 0, VP931_PAUSED);
 	vp931i_get_status_bytes(u32VBILine18, VP931_PAUSED, arrTestStatus);
 	TEST_CHECK_EQUAL(0xF8, arrTestStatus[0]);
 	TEST_CHECK_EQUAL(0x12, arrTestStatus[1]);
 	TEST_CHECK_EQUAL(0x34, arrTestStatus[2]);
-	TEST_CHECK_EQUAL(0x05, arrTestStatus[3]);	// search complete (one time only)
+	TEST_CHECK_EQUAL(0x05, arrTestStatus[3]);	// search complete (for this field only)
 	TEST_CHECK_EQUAL(0x02, arrTestStatus[4]);	// still
 	TEST_CHECK_EQUAL(0x00, arrTestStatus[5]);
 
+	// asking again in the same field gives the same answer
+	vp931i_get_status_bytes(u32VBILine18, VP931_PAUSED, arrTestStatus);
+	TEST_CHECK_EQUAL(0x05, arrTestStatus[3]);
+	TEST_CHECK_EQUAL(0x02, arrTestStatus[4]);
+
+	// next field
+	vp931i_on_vsync(NULL, 0, VP931_PAUSED);
 	vp931i_get_status_bytes(u32VBILine18, VP931_PAUSED, arrTestStatus);
 	TEST_CHECK_EQUAL(0x04, arrTestStatus[3]);	// back to ready
 	TEST_CHECK_EQUAL(0x02, arrTestStatus[4]);
@@ -402,12 +412,20 @@ void test_vp931_search_complete_then_playing()
 
 	vp931i_reset();
 
-	vp931i_get_status_bytes(u32VBILine18, VP931_SEARCHING, arrTestStatus);
+	vp931i_on_vsync(NULL, 0, VP931_SEARCHING);
 
+	// next field: the search has arrived
+	vp931i_on_vsync(NULL, 0, VP931_PLAYING);
 	vp931i_get_status_bytes(u32VBILine18, VP931_PLAYING, arrTestStatus);
-	TEST_CHECK_EQUAL(0x05, arrTestStatus[3]);	// search complete (one time only)
+	TEST_CHECK_EQUAL(0x05, arrTestStatus[3]);	// search complete (for this field only)
 	TEST_CHECK_EQUAL(0x00, arrTestStatus[4]);	// play forward
 
+	// asking again in the same field gives the same answer
+	vp931i_get_status_bytes(u32VBILine18, VP931_PLAYING, arrTestStatus);
+	TEST_CHECK_EQUAL(0x05, arrTestStatus[3]);
+
+	// next field
+	vp931i_on_vsync(NULL, 0, VP931_PLAYING);
 	vp931i_get_status_bytes(u32VBILine18, VP931_PLAYING, arrTestStatus);
 	TEST_CHECK_EQUAL(0x04, arrTestStatus[3]);	// back to ready
 }
@@ -425,10 +443,11 @@ void test_vp931_reset_forgets_search()
 
 	vp931i_reset();
 
-	vp931i_get_status_bytes(u32VBILine18, VP931_SEARCHING, arrTestStatus);
+	vp931i_on_vsync(NULL, 0, VP931_SEARCHING);
 
 	vp931i_reset();
 
+	vp931i_on_vsync(NULL, 0, VP931_PAUSED);
 	vp931i_get_status_bytes(u32VBILine18, VP931_PAUSED, arrTestStatus);
 	TEST_CHECK_EQUAL(0x04, arrTestStatus[3]);
 }
@@ -436,6 +455,49 @@ void test_vp931_reset_forgets_search()
 TEST_CASE(vp931_reset_forgets_search)
 {
 	test_vp931_reset_forgets_search();
+}
+
+// A reset also forgets a search that has just arrived.
+void test_vp931_reset_forgets_search_arrival()
+{
+	uint32_t u32VBILine18 = 0xf81234;
+	uint8_t arrTestStatus[6];
+
+	vp931i_reset();
+
+	vp931i_on_vsync(NULL, 0, VP931_SEARCHING);
+	vp931i_on_vsync(NULL, 0, VP931_PAUSED);
+
+	vp931i_reset();
+
+	vp931i_get_status_bytes(u32VBILine18, VP931_PAUSED, arrTestStatus);
+	TEST_CHECK_EQUAL(0x04, arrTestStatus[3]);
+}
+
+TEST_CASE(vp931_reset_forgets_search_arrival)
+{
+	test_vp931_reset_forgets_search_arrival();
+}
+
+// If a new search starts in the same field that the last one arrived in, the new search is reported
+//  (the real player never reports 0x09).
+void test_vp931_new_search_in_arrival_field()
+{
+	uint32_t u32VBILine18 = 0xf81234;
+	uint8_t arrTestStatus[6];
+
+	vp931i_reset();
+
+	vp931i_on_vsync(NULL, 0, VP931_SEARCHING);
+	vp931i_on_vsync(NULL, 0, VP931_PAUSED);
+
+	vp931i_get_status_bytes(u32VBILine18, VP931_SEARCHING, arrTestStatus);
+	TEST_CHECK_EQUAL(0x08, arrTestStatus[3]);
+}
+
+TEST_CASE(vp931_new_search_in_arrival_field)
+{
+	test_vp931_new_search_in_arrival_field();
 }
 
 // The real player has no error state.  The closest thing is a search timing out:
@@ -447,21 +509,31 @@ void test_vp931_error_status()
 
 	vp931i_reset();
 
-	vp931i_get_status_bytes(u32VBILine18, VP931_SEARCHING, arrTestStatus);
+	vp931i_on_vsync(NULL, 0, VP931_SEARCHING);
 
+	// next field: the search has failed
+	vp931i_on_vsync(NULL, 0, VP931_ERROR);
 	vp931i_get_status_bytes(u32VBILine18, VP931_ERROR, arrTestStatus);
 	TEST_CHECK_EQUAL(0xF8, arrTestStatus[0]);
 	TEST_CHECK_EQUAL(0x12, arrTestStatus[1]);
 	TEST_CHECK_EQUAL(0x34, arrTestStatus[2]);
 	TEST_CHECK_EQUAL(0x04, arrTestStatus[3]);	// ready (a failed search is not reported as a completed search)
 	TEST_CHECK_EQUAL(0x00, arrTestStatus[4]);
-	TEST_CHECK_EQUAL(0x08, arrTestStatus[5]);	// search timed out
+	TEST_CHECK_EQUAL(0x08, arrTestStatus[5]);	// search timed out (for this field only)
 
+	// asking again in the same field gives the same answer
 	vp931i_get_status_bytes(u32VBILine18, VP931_ERROR, arrTestStatus);
 	TEST_CHECK_EQUAL(0x04, arrTestStatus[3]);
-	TEST_CHECK_EQUAL(0x00, arrTestStatus[5]);	// only reported once
+	TEST_CHECK_EQUAL(0x08, arrTestStatus[5]);
+
+	// next field
+	vp931i_on_vsync(NULL, 0, VP931_ERROR);
+	vp931i_get_status_bytes(u32VBILine18, VP931_ERROR, arrTestStatus);
+	TEST_CHECK_EQUAL(0x04, arrTestStatus[3]);
+	TEST_CHECK_EQUAL(0x00, arrTestStatus[5]);	// already reported
 
 	// recovering from the error is not a completed search either
+	vp931i_on_vsync(NULL, 0, VP931_PLAYING);
 	vp931i_get_status_bytes(u32VBILine18, VP931_PLAYING, arrTestStatus);
 	TEST_CHECK_EQUAL(0x04, arrTestStatus[3]);
 }
